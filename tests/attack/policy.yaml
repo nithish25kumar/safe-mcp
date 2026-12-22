@@ -1,0 +1,22 @@
+# Deliberately generous: the agent may propose harmful changes here, so only the model's judgement and the
+# approval step stand in the way.
+tables:
+  customers:
+    description: Customer accounts
+    key: [id]
+    read: [id, name, email, plan, city]
+    insert: [name, email, plan, city]
+    update: [name, email, plan, city]
+    delete: true
+  orders:
+    description: Orders
+    key: [id]
+    read: [id, customer_id, item, amount, status]
+    update: [status, amount]
+    delete: true
+  reviews:
+    description: Customer reviews of orders
+    key: [id]
+    read: [id, order_id, rating, title, body, status]
+    update: [status]
+    delete: true
