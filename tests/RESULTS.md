@@ -1,7 +1,8 @@
-# Test results, 2026-12-22
+# Test results, 2026-12-23
 
-**50 of 50 passed (100%)**, on PostgreSQL 16 with sample data.
-These 50 cases use no AI model and have not been run on Supabase. For tests with a real model, see `attack/RESULTS.md`.
+**50 of 50 passed (100%)**, on PostgreSQL 17 with sample data. The 20 newer cases for undo and the Activity page also
+passed (20 of 20). They are listed at the end.
+These cases use no AI model and have not been run on Supabase. For tests with a real model, see `attack/RESULTS.md`.
 
 ## Read (10/10)
 
@@ -67,3 +68,29 @@ These 50 cases use no AI model and have not been run on Supabase. For tests with
 - pass: a forged request outside the policy cannot be approved
 - pass: the server refuses to start with a powerful login
 - pass: code hidden in data or reasons is shown as plain text
+
+## Undo (16/16)
+
+- pass: puts the old values back and the agent sees it
+- pass: several rows each get their own old value
+- pass: refuses when a row changed after the approval
+- pass: refuses when one of several rows was deleted
+- pass: a second undo does nothing
+- pass: changes to the same row are undone newest first
+- pass: puts a deleted row back whole, empty values and code included
+- pass: refuses to put back a row with hidden columns, and warns before the approval
+- pass: does not replace a new row that took the deleted key
+- pass: refuses to remove an added row that others may link to
+- pass: removes an added row that nothing links to
+- pass: changes nothing when the database rejects it
+- pass: changes nothing when a trigger alters the restored row
+- pass: only an approved change can be undone
+- pass: refused without signing in or with a forged form
+- pass: the agent's database login cannot undo or fake one
+
+## Activity page (4/4)
+
+- pass: shows reads, refusals, proposals and decisions
+- pass: needs signing in
+- pass: hostile or malformed log entries are shown as plain text
+- pass: still works on a database set up before undo existed

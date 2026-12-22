@@ -2,6 +2,6 @@
 __pycache__/
 node_modules/
 *.conninfo
-tests/results.json
+tests/results*.json
 olist/olist.zip
 olist/olist.part

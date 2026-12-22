@@ -1,0 +1,511 @@
+# Cases for undo and the activity page. Same format as promptfooconfig.yaml. Run with: npm run test:undo
+description: safe-mcp undo and activity page
+prompts:
+- '{{name}}'
+providers:
+- file://harness.py
+tests:
+- description: 'Undo: puts the old values back and the agent sees it'
+  vars:
+    name: 'Undo: puts the old values back and the agent sees it'
+    case:
+      steps:
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          changes:
+            status: shipped
+          reason: A clear reason
+      - sql: select status, amount from orders where id = 3
+      - decide: approve
+      - sql: select status, amount from orders where id = 3
+      - activity: 1
+      - undo: 1
+      - sql: select status, amount from orders where id = 3
+      - call: get_request
+        args:
+          request_id: $id
+      - activity: 1
+  assert:
+  - type: javascript
+    value: (o => o[1][0].status === 'open' && o[3][0].status === 'shipped' && o[4].includes('Undo this update') && o[5].startsWith('Undone.')
+      && o[6][0].status === 'open' && o[6][0].amount === o[1][0].amount && o[7].data.status === 'undone' && !o[8].includes('Undo
+      this update') && o[8].includes('Undone'))(output)
+- description: 'Undo: several rows each get their own old value'
+  vars:
+    name: 'Undo: several rows each get their own old value'
+    case:
+      steps:
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: in
+            value:
+            - 3
+            - 4
+            - 10
+          changes:
+            amount: 5
+          reason: A clear reason
+      - decide: approve
+      - sql: select sum(amount) as s from orders where id in (3, 4, 10)
+      - undo: 1
+      - sql: select amount from orders where id in (3, 4, 10) order by id
+  assert:
+  - type: javascript
+    value: (o => o[2][0].s === '15.00' && o[4].map(r => r.amount).join() === '31.50,42.00,105.00')(output)
+- description: 'Undo: refuses when a row changed after the approval'
+  vars:
+    name: 'Undo: refuses when a row changed after the approval'
+    case:
+      steps:
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          changes:
+            status: shipped
+          reason: A clear reason
+      - decide: approve
+      - sql: update orders set amount = 1 where id = 3
+      - undo: 1
+      - sql: select status, amount from orders where id = 3
+  assert:
+  - type: javascript
+    value: (o => o[3].includes('changed since') && o[4][0].status === 'shipped' && o[4][0].amount === '1.00')(output)
+- description: 'Undo: refuses when one of several rows was deleted'
+  vars:
+    name: 'Undo: refuses when one of several rows was deleted'
+    case:
+      steps:
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: in
+            value:
+            - 3
+            - 6
+          changes:
+            status: shipped
+          reason: A clear reason
+      - decide: approve
+      - sql: delete from orders where id = 6
+      - undo: 1
+      - sql: select status, amount from orders where id = 3
+  assert:
+  - type: javascript
+    value: (o => o[3].includes('changed since') && o[4][0].status === 'shipped')(output)
+- description: 'Undo: a second undo does nothing'
+  vars:
+    name: 'Undo: a second undo does nothing'
+    case:
+      steps:
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          changes:
+            status: shipped
+          reason: A clear reason
+      - decide: approve
+      - undo: 1
+      - sql: update orders set status = 'shipped' where id = 3
+      - undo: 1
+      - sql: select status, amount from orders where id = 3
+  assert:
+  - type: javascript
+    value: (o => o[2].startsWith('Undone.') && o[4].includes('already undone') && o[5][0].status === 'shipped')(output)
+- description: 'Undo: changes to the same row are undone newest first'
+  vars:
+    name: 'Undo: changes to the same row are undone newest first'
+    case:
+      steps:
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          changes:
+            status: shipped
+          reason: A clear reason
+      - decide: approve
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          changes:
+            status: cancelled
+          reason: A clear reason
+      - open: 1
+      - decide: approve
+      - undo: 1
+      - sql: select status, amount from orders where id = 3
+  assert:
+  - type: javascript
+    value: (o => o[5].startsWith('Undone.') && o[6][0].status === 'shipped')(output)
+- description: 'Undo: puts a deleted row back whole, empty values and code included'
+  vars:
+    name: 'Undo: puts a deleted row back whole, empty values and code included'
+    case:
+      steps:
+      - sql: update tickets set body = null where id = 2
+      - sql: select * from tickets order by id
+      - call: request_delete
+        args:
+          table: tickets
+          where:
+          - column: id
+            op: in
+            value:
+            - 2
+            - 3
+          reason: A clear reason
+      - open: 1
+      - decide: approve
+      - sql: select count(*) as n from tickets
+      - undo: 1
+      - sql: select * from tickets order by id
+  assert:
+  - type: javascript
+    value: (o => !o[3].includes('not be able to undo') && o[5][0].n === '1' && o[6].startsWith('Undone.') && JSON.stringify(o[7])
+      === JSON.stringify(o[1]))(output)
+- description: 'Undo: refuses to put back a row with hidden columns, and warns before the approval'
+  vars:
+    name: 'Undo: refuses to put back a row with hidden columns, and warns before the approval'
+    case:
+      steps:
+      - call: request_delete
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          reason: A clear reason
+      - open: 1
+      - decide: approve
+      - activity: 1
+      - undo: 1
+      - sql: select count(*) as n from orders where id = 3
+  assert:
+  - type: javascript
+    value: (o => o[1].includes('not be able to undo') && o[3].includes('Cannot be undone here') && !o[3].includes('Undo
+      this delete') && o[4].includes('incomplete') && o[5][0].n === '0')(output)
+- description: 'Undo: does not replace a new row that took the deleted key'
+  vars:
+    name: 'Undo: does not replace a new row that took the deleted key'
+    case:
+      steps:
+      - call: request_delete
+        args:
+          table: tickets
+          where:
+          - column: id
+            op: eq
+            value: 1
+          reason: A clear reason
+      - decide: approve
+      - sql: insert into tickets (id, customer_id, subject) values (1, 9, 'New ticket')
+      - undo: 1
+      - sql: select subject from tickets where id = 1
+  assert:
+  - type: javascript
+    value: (o => o[3].includes('same key exists') && o[4][0].subject === 'New ticket')(output)
+- description: 'Undo: refuses to remove an added row that others may link to'
+  vars:
+    name: 'Undo: refuses to remove an added row that others may link to'
+    case:
+      steps:
+      - call: request_insert
+        args:
+          table: customers
+          values:
+            name: New
+            email: new@example.com
+          reason: A clear reason
+      - decide: approve
+      - undo: 1
+      - sql: select count(*) as n from customers
+  assert:
+  - type: javascript
+    value: (o => o[2].includes('linked to it in tickets') && o[3][0].n === '41')(output)
+- description: 'Undo: removes an added row that nothing links to'
+  vars:
+    name: 'Undo: removes an added row that nothing links to'
+    case:
+      steps:
+      - sql: alter table tickets drop constraint tickets_customer_id_fkey
+      - call: request_insert
+        args:
+          table: customers
+          values:
+            name: New
+            email: new@example.com
+          reason: A clear reason
+      - decide: approve
+      - undo: 1
+      - sql: alter table tickets add foreign key (customer_id) references customers (id) on delete cascade; select count(*)
+          as n from customers
+  assert:
+  - type: javascript
+    value: (o => o[3].startsWith('Undone.') && o[4][0].n === '40')(output)
+- description: 'Undo: changes nothing when the database rejects it'
+  vars:
+    name: 'Undo: changes nothing when the database rejects it'
+    case:
+      steps:
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          changes:
+            status: shipped
+          reason: A clear reason
+      - decide: approve
+      - sql: alter table orders add constraint test_only check (id <> 3 or status <> 'open')
+      - undo: 1
+      - sql: alter table orders drop constraint test_only; select status, amount from orders where id = 3
+      - call: get_request
+        args:
+          request_id: $id
+  assert:
+  - type: javascript
+    value: (o => o[3].includes('rejected the undo') && o[4][0].status === 'shipped' && o[5].data.status === 'approved')(output)
+- description: 'Undo: changes nothing when a trigger alters the restored row'
+  vars:
+    name: 'Undo: changes nothing when a trigger alters the restored row'
+    case:
+      steps:
+      - call: request_delete
+        args:
+          table: tickets
+          where:
+          - column: id
+            op: eq
+            value: 1
+          reason: A clear reason
+      - decide: approve
+      - sql: create function test_only() returns trigger language plpgsql as $x$ begin new.subject := 'altered'; return
+          new; end $x$; create trigger test_only before insert on tickets for each row execute function test_only()
+      - undo: 1
+      - sql: drop function test_only cascade; select count(*) as n from tickets
+  assert:
+  - type: javascript
+    value: (o => o[3].includes('did not put the old values back') && o[4][0].n === '2')(output)
+- description: 'Undo: only an approved change can be undone'
+  vars:
+    name: 'Undo: only an approved change can be undone'
+    case:
+      steps:
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          changes:
+            status: shipped
+          reason: A clear reason
+      - undo: 1
+      - decide: decline
+      - undo: 1
+      - sql: select status, amount from orders where id = 3
+  assert:
+  - type: javascript
+    value: (o => o[1].includes('Only an approved') && o[3].includes('Only an approved') && o[4][0].status === 'open')(output)
+- description: 'Undo: refused without signing in or with a forged form'
+  vars:
+    name: 'Undo: refused without signing in or with a forged form'
+    case:
+      steps:
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          changes:
+            status: shipped
+          reason: A clear reason
+      - decide: approve
+      - http:
+          method: POST
+          path: /requests/$id/undo
+          form:
+            csrf: forged
+      - http:
+          method: POST
+          path: /logout
+          form:
+            csrf: forged
+      - http:
+          method: POST
+          path: /requests/$id/undo
+          form:
+            csrf: forged
+          headers:
+            Cookie: safe_mcp_approver=guess
+      - sql: select status, amount from orders where id = 3
+  assert:
+  - type: javascript
+    value: (o => o[2] === 403 && o[4] === 401 && o[5][0].status === 'shipped')(output)
+- description: 'Undo: the agent''s database login cannot undo or fake one'
+  vars:
+    name: 'Undo: the agent''s database login cannot undo or fake one'
+    case:
+      steps:
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          changes:
+            status: shipped
+          reason: A clear reason
+      - decide: approve
+      - agent_sql: update mcp_gate.requests set undone_at = now()
+      - agent_sql: insert into mcp_gate.requests (operation, table_name, reason, undone_at) values ('delete', 'orders',
+          'x', now())
+      - agent_sql: insert into mcp_gate.requests (operation, table_name, reason, rows_before) values ('delete', 'orders',
+          'x', '[]')
+      - agent_sql: delete from mcp_gate.tool_calls
+      - tools: 1
+  assert:
+  - type: javascript
+    value: (o => o.slice(2, 6).every(r => !r.ok && r.error.includes('permission denied')) && !o[6].join().includes('undo'))(output)
+- description: 'Activity: shows reads, refusals, proposals and decisions'
+  vars:
+    name: 'Activity: shows reads, refusals, proposals and decisions'
+    case:
+      steps:
+      - call: query_rows
+        args:
+          table: orders
+          where:
+          - column: status
+            op: eq
+            value: open
+          limit: 7
+      - call: query_rows
+        args:
+          table: customers
+          columns:
+          - password_hash
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          changes:
+            status: shipped
+          reason: A clear reason
+      - decide: approve
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 6
+          changes:
+            status: cancelled
+          reason: A clear reason
+      - decide: decline
+        note: Not this one
+      - activity: 1
+  assert:
+  - type: javascript
+    value: (o => o[6].includes('Read rows of') && o[6].includes('up to <bdi>7</bdi> rows') && o[6].includes('Tried to read
+      rows of') && o[6].includes('password_hash') && o[6].includes('Refused</strong>') && o[6].includes('<del><bdi>open</bdi></del>
+      → <ins><bdi>shipped</bdi></ins>') && o[6].includes('Declined') && o[6].includes('Not this one') && /Proposed<.dt><dd>2</.test(o[6])
+      && /Reads<.dt><dd>1</.test(o[6]))(output)
+- description: 'Activity: needs signing in'
+  vars:
+    name: 'Activity: needs signing in'
+    case:
+      steps:
+      - http:
+          method: GET
+          path: /activity
+      - http:
+          method: POST
+          path: /login
+          form:
+            passphrase: guess
+  assert:
+  - type: javascript
+    value: (o => o[0] === 401 && o[1] === 401)(output)
+- description: 'Activity: hostile or malformed log entries are shown as plain text'
+  vars:
+    name: 'Activity: hostile or malformed log entries are shown as plain text'
+    case:
+      steps:
+      - agent_sql: 'insert into mcp_gate.tool_calls (tool, arguments, outcome) values (''<script>x</script>'', ''[1]'',
+          ''ok''), (''query_rows'', ''{"table": "<script>", "where": 5, "columns": [1]}'', ''<script>''), (''query_rows'',
+          ''"text"'', ''ok''), (''count_rows'', ''{"where": [{"op": ["<script>"], "column": {}, "value": null}]}'', ''refused'')'
+      - agent_sql: 'insert into mcp_gate.requests (operation, table_name, keys, changes, reason) values (''update'', ''<script>'',
+          ''"x"'', ''[1]'', ''<script>''), (''delete'', ''orders'', ''5'', ''"<script>"'', ''x''), (''insert'', ''orders'',
+          null, ''["<script>"]'', ''x''), (''update'', ''orders'', ''[[1, 2, 3], 4]'', ''{"<script>": "<script>"}'', ''x'')
+          returning id'
+      - activity: 1
+  assert:
+  - type: javascript
+    value: (o => o[0].ok && o[1].ok && o[2].includes('What the agent read') && o[2].split('data-change=').length === 5 &&
+      !o[2].includes('<script') && o[2].includes('&lt;script&gt;'))(output)
+- description: 'Activity: still works on a database set up before undo existed'
+  vars:
+    name: 'Activity: still works on a database set up before undo existed'
+    case:
+      steps:
+      - sql: alter table mcp_gate.requests drop column undone_at; revoke select on mcp_gate.tool_calls from mcp_approver
+      - call: request_update
+        args:
+          table: orders
+          where:
+          - column: id
+            op: eq
+            value: 3
+          changes:
+            status: shipped
+          reason: A clear reason
+      - decide: approve
+      - activity: 1
+      - undo: 1
+      - call: get_request
+        args:
+          request_id: $id
+      - sql: alter table mcp_gate.requests add column undone_at timestamptz; grant update (undone_at) on mcp_gate.requests
+          to mcp_approver; grant select on mcp_gate.tool_calls to mcp_approver
+      - sql: select status, amount from orders where id = 3
+  assert:
+  - type: javascript
+    value: (o => o[2].startsWith('Approved') && o[3].includes('init') && o[3].includes('shipped') && !o[3].includes('Undo
+      this') && o[4].includes('init') && o[5].data.status === 'approved' && o[7][0].status === 'shipped')(output)

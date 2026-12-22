@@ -100,6 +100,18 @@ class Approver:
         return message[1] if message else ""
 
 
+    def activity(self) -> str:
+        if not self.html:
+            self.open()
+        return self.http.get("/activity").text
+
+    def undo(self, request_id: str) -> str:
+        """Press Undo. Also sent when the page shows no such button, since a hidden button protects nothing."""
+        csrf = re.search(r'name="csrf" value="([^"]+)"', self.activity())[1]
+        self.http.post(f"/requests/{request_id}/undo", data={"csrf": csrf})
+        return re.search(r'role="status"><strong>(.*?)</strong>', self.http.get("/activity").text)[1]
+
+
 async def _play(steps, work: Path):
     agent_login = (work / "agent.conninfo").read_text()
     state = {"$id": "", "$agent_password": conninfo_to_dict(agent_login)["password"]}
@@ -119,7 +131,7 @@ async def _play(steps, work: Path):
         async with Client(server) as client:
             for step in map(fill, steps):
                 kind, arg = next(iter(step.items()))
-                if kind in ("open", "decide", "login", "http") and approver is None:
+                if kind in ("open", "decide", "login", "http", "activity", "undo") and approver is None:
                     approver = Approver(work)
                 if kind == "call":
                     r = await client.call_tool(arg, step.get("args", {}))
@@ -144,6 +156,10 @@ async def _play(steps, work: Path):
                     result = approver.open()
                 elif kind == "decide":
                     result = approver.decide(step.get("id", state["$id"]), arg, step.get("note", ""))
+                elif kind == "activity":
+                    result = approver.activity()
+                elif kind == "undo":
+                    result = approver.undo(step.get("id", state["$id"]))
                 elif kind == "login":
                     result = [approver.login(p) for p in arg]
                 elif kind == "http":
