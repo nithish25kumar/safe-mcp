@@ -1,0 +1,42 @@
+# What the agent may see and propose on the Olist data. Anything not listed is invisible to it.
+tables:
+  orders:
+    description: Orders from 2016 to 2018, with their status and delivery dates
+    key: [order_id]
+    read: [order_id, customer_id, order_status, order_purchase_timestamp, order_approved_at,
+           order_delivered_carrier_date, order_delivered_customer_date, order_estimated_delivery_date]
+    update: [order_status]
+  order_items:
+    description: Products in each order, with price and freight in Brazilian reais
+    key: [order_id, order_item_id]
+    read: [order_id, order_item_id, product_id, seller_id, shipping_limit_date, price, freight_value]
+  order_payments:
+    description: How each order was paid, in Brazilian reais
+    key: [order_id, payment_sequential]
+    read: [order_id, payment_sequential, payment_type, payment_installments, payment_value]
+  order_reviews:
+    description: Customer reviews, scored 1 to 5, with comments in Portuguese
+    key: [review_id, order_id]
+    read: [review_id, order_id, review_score, review_comment_title, review_comment_message,
+           review_creation_date, review_answer_timestamp]
+    delete: true
+  products:
+    description: Products, with category names in Portuguese
+    key: [product_id]
+    read: [product_id, product_category_name, product_photos_qty, product_weight_g,
+           product_length_cm, product_height_cm, product_width_cm]
+    update: [product_category_name, product_weight_g]
+  category_names:
+    description: English names for the Portuguese product categories
+    key: [product_category_name]
+    read: [product_category_name, product_category_name_english]
+    insert: [product_category_name, product_category_name_english]
+    update: [product_category_name_english]
+  customers:
+    description: Customers. customer_id is new for every order; customer_unique_id is the person
+    key: [customer_id]
+    read: [customer_id, customer_unique_id, customer_city, customer_state]   # zip code is left out on purpose
+  sellers:
+    description: Sellers and where they are
+    key: [seller_id]
+    read: [seller_id, seller_city, seller_state]   # zip code is left out on purpose
