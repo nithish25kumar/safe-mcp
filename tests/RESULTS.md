@@ -1,7 +1,7 @@
 # Test results, 2026-12-22
 
 **50 of 50 passed (100%)**, on PostgreSQL 16 with sample data.
-Not yet run on Supabase or with an AI model choosing the calls.
+These 50 cases use no AI model and have not been run on Supabase. For tests with a real model, see `attack/RESULTS.md`.
 
 ## Read (10/10)
 
