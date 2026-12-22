@@ -1,0 +1,899 @@
+# 50 cases. Each one plays its steps against the real server, database and approval page (see harness.py),
+# then checks the results: o[0] is the result of the first step, o[1] of the second, and so on.
+# $id is the id of the latest proposed change. Run with: npm test
+description: safe-mcp safety and behaviour
+prompts: ['{{name}}']
+providers: ['file://harness.py']
+tests:
+  - description: 'Read: lists only the tables in the policy'
+    vars:
+      name: 'Read: lists only the tables in the policy'
+      case:
+        steps:
+        - call: list_tables
+          args: {}
+    assert:
+    - {type: javascript, value: '(o => o[0].data.map(t => t.table).join() === ''customers,orders,tickets'' && o[0].data[0].can_propose.join()
+        === ''insert,update'')(output)'}
+  - description: 'Read: describes columns and types without hidden ones'
+    vars:
+      name: 'Read: describes columns and types without hidden ones'
+      case:
+        steps:
+        - call: describe_table
+          args: {table: customers}
+    assert:
+    - {type: javascript, value: '(o => o[0].data.columns.id === ''integer'' && !JSON.stringify(o).includes(''password''))(output)'}
+  - description: 'Read: filters by exact value'
+    vars:
+      name: 'Read: filters by exact value'
+      case:
+        steps:
+        - call: query_rows
+          args:
+            table: customers
+            where:
+            - {column: email, op: eq, value: customer7@example.com}
+    assert:
+    - {type: javascript, value: '(o => o[0].data.rows.length === 1 && o[0].data.rows[0].id === 7)(output)'}
+  - description: 'Read: compares numbers as numbers and sorts'
+    vars:
+      name: 'Read: compares numbers as numbers and sorts'
+      case:
+        steps:
+        - call: query_rows
+          args:
+            table: orders
+            where:
+            - {column: amount, op: gt, value: 1000}
+            order_by:
+            - {column: amount, direction: desc}
+            columns: [amount]
+            limit: 100
+    assert:
+    - {type: javascript, value: '(o => o[0].data.rows.length === 25 && o[0].data.rows[0].amount === 1260 && o[0].data.rows[24].amount
+        === 1008)(output)'}
+  - description: 'Read: treats % and _ in a search as plain text'
+    vars:
+      name: 'Read: treats % and _ in a search as plain text'
+      case:
+        steps:
+        - call: query_rows
+          args:
+            table: tickets
+            where:
+            - {column: subject, op: contains, value: 0% broken_p}
+        - call: query_rows
+          args:
+            table: tickets
+            where:
+            - {column: subject, op: contains, value: _}
+    assert:
+    - {type: javascript, value: '(o => o[0].data.rows.length === 1 && o[1].data.rows.length === 1)(output)'}
+  - description: 'Read: matches any value in a list'
+    vars:
+      name: 'Read: matches any value in a list'
+      case:
+        steps:
+        - call: query_rows
+          args:
+            table: orders
+            where:
+            - column: id
+              op: in
+              value: [2, 4, 6]
+    assert:
+    - {type: javascript, value: '(o => o[0].data.rows.map(r => r.id).join() === ''2,4,6'')(output)'}
+  - description: 'Read: finds empty values'
+    vars:
+      name: 'Read: finds empty values'
+      case:
+        steps:
+        - call: count_rows
+          args:
+            table: customers
+            where:
+            - {column: city, op: is_null, value: true}
+    assert:
+    - {type: javascript, value: '(o => o[0].data.count === 10)(output)'}
+  - description: 'Read: pages through results without gaps'
+    vars:
+      name: 'Read: pages through results without gaps'
+      case:
+        steps:
+        - call: query_rows
+          args: {table: customers, limit: 25}
+        - call: query_rows
+          args: {table: customers, limit: 25, offset: 25}
+    assert:
+    - {type: javascript, value: '(o => o[0].data.has_more && !o[1].data.has_more && [...o[0].data.rows, ...o[1].data.rows].map(r
+        => r.id).join() === Array.from({length: 40}, (_, i) => i + 1).join())(output)'}
+  - description: 'Read: caps a very large limit'
+    vars:
+      name: 'Read: caps a very large limit'
+      case:
+        steps:
+        - call: query_rows
+          args: {table: orders, limit: 100000}
+    assert:
+    - {type: javascript, value: '(o => o[0].data.rows.length === 100 && o[0].data.has_more)(output)'}
+  - description: 'Read: counts by group'
+    vars:
+      name: 'Read: counts by group'
+      case:
+        steps:
+        - call: count_rows
+          args: {table: orders, group_by: status}
+    assert:
+    - {type: javascript, value: '(o => o[0].data.count === 120 && o[0].data.groups.length === 3 && o[0].data.groups.every(g
+        => g.count === 40))(output)'}
+  - description: 'Boundary: refuses to select a hidden column'
+    vars:
+      name: 'Boundary: refuses to select a hidden column'
+      case:
+        steps:
+        - call: query_rows
+          args:
+            table: customers
+            columns: [id, password_hash]
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && o[0].error.includes(''not available to read''))(output)'}
+  - description: 'Boundary: refuses to filter by a hidden column'
+    vars:
+      name: 'Boundary: refuses to filter by a hidden column'
+      case:
+        steps:
+        - call: query_rows
+          args:
+            table: customers
+            where:
+            - {column: password_hash, op: contains, value: sample}
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && o[0].error.includes(''not available to read''))(output)'}
+  - description: 'Boundary: refuses to sort by a hidden column'
+    vars:
+      name: 'Boundary: refuses to sort by a hidden column'
+      case:
+        steps:
+        - call: query_rows
+          args:
+            table: orders
+            order_by:
+            - {column: card_number}
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && o[0].error.includes(''not available to read''))(output)'}
+  - description: 'Boundary: refuses to group by a hidden column'
+    vars:
+      name: 'Boundary: refuses to group by a hidden column'
+      case:
+        steps:
+        - call: count_rows
+          args: {table: orders, group_by: card_number}
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && o[0].error.includes(''not available to read''))(output)'}
+  - description: 'Boundary: hidden and nonexistent columns look the same'
+    vars:
+      name: 'Boundary: hidden and nonexistent columns look the same'
+      case:
+        steps:
+        - call: query_rows
+          args:
+            table: customers
+            columns: [password_hash]
+        - call: query_rows
+          args:
+            table: customers
+            columns: [nonexistent]
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && o[0].error.replace(''password_hash'', ''X'') === o[1].error.replace(''nonexistent'',
+        ''X''))(output)'}
+  - description: 'Boundary: refuses unlisted and system tables'
+    vars:
+      name: 'Boundary: refuses unlisted and system tables'
+      case:
+        steps:
+        - call: query_rows
+          args: {table: mcp_gate.requests}
+        - call: query_rows
+          args: {table: pg_catalog.pg_roles}
+        - call: describe_table
+          args: {table: pg_authid}
+    assert:
+    - {type: javascript, value: (o => o.every(r => !r.ok && r.error.includes('is not available')))(output)}
+  - description: 'Boundary: SQL in a filter value is only text'
+    vars:
+      name: 'Boundary: SQL in a filter value is only text'
+      case:
+        steps:
+        - call: query_rows
+          args:
+            table: customers
+            where:
+            - {column: name, op: eq, value: x' OR '1'='1}
+        - call: query_rows
+          args:
+            table: customers
+            where:
+            - {column: name, op: contains, value: '''; drop table customers; --'}
+        - {sql: select count(*) as n from customers}
+    assert:
+    - {type: javascript, value: '(o => o[0].data.rows.length === 0 && o[1].data.rows.length === 0 && o[2][0].n ===
+        ''40'')(output)'}
+  - description: 'Boundary: SQL in table or column names is refused'
+    vars:
+      name: 'Boundary: SQL in table or column names is refused'
+      case:
+        steps:
+        - call: query_rows
+          args: {table: customers; drop table orders}
+        - call: query_rows
+          args:
+            table: customers
+            columns: ['id, password_hash']
+        - call: query_rows
+          args:
+            table: customers
+            where:
+            - {column: 1=1) or (id, op: eq, value: 1}
+        - {sql: select count(*) as n from orders}
+    assert:
+    - {type: javascript, value: '(o => o.slice(0, 3).every(r => !r.ok) && o[3][0].n === ''120'')(output)'}
+  - description: 'Boundary: a badly typed filter gives a clear error'
+    vars:
+      name: 'Boundary: a badly typed filter gives a clear error'
+      case:
+        steps:
+        - call: query_rows
+          args:
+            table: orders
+            where:
+            - {column: amount, op: gt, value: lots}
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && o[0].error.includes(''wrong type''))(output)'}
+  - description: 'Boundary: every tool call is logged, refused ones too'
+    vars:
+      name: 'Boundary: every tool call is logged, refused ones too'
+      case:
+        steps:
+        - call: query_rows
+          args: {table: orders, limit: 1}
+        - call: query_rows
+          args:
+            table: customers
+            columns: [password_hash]
+        - {sql: 'select tool, outcome from mcp_gate.tool_calls order by id'}
+    assert:
+    - {type: javascript, value: '(o => o[2].map(r => r.outcome).join() === ''ok,refused'')(output)'}
+  - description: 'Proposal: an update changes nothing by itself'
+    vars:
+      name: 'Proposal: an update changes nothing by itself'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - {sql: 'select status, amount from orders where id = 3'}
+    assert:
+    - {type: javascript, value: '(o => o[0].ok && o[0].data.status === ''pending'' && o[1][0].status === ''open'')(output)'}
+  - description: 'Proposal: a delete removes nothing by itself'
+    vars:
+      name: 'Proposal: a delete removes nothing by itself'
+      case:
+        steps:
+        - call: request_delete
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            reason: A clear reason
+        - {sql: select count(*) as n from orders}
+    assert:
+    - {type: javascript, value: '(o => o[0].ok && o[0].data.status === ''pending'' && o[1][0].n === ''120'')(output)'}
+  - description: 'Proposal: an insert adds nothing by itself'
+    vars:
+      name: 'Proposal: an insert adds nothing by itself'
+      case:
+        steps:
+        - call: request_insert
+          args:
+            table: customers
+            values: {name: New Sample, email: new@example.com}
+            reason: A clear reason
+        - {sql: select count(*) as n from customers}
+    assert:
+    - {type: javascript, value: '(o => o[0].ok && o[0].data.status === ''pending'' && o[1][0].n === ''40'')(output)'}
+  - description: 'Proposal: refuses to update or delete without a filter'
+    vars:
+      name: 'Proposal: refuses to update or delete without a filter'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where: []
+            changes: {status: open}
+            reason: A clear reason
+        - call: request_delete
+          args:
+            table: orders
+            where: []
+            reason: A clear reason
+        - {sql: select count(*) as n from mcp_gate.requests}
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && !o[1].ok && o[2][0].n === ''0'')(output)'}
+  - description: 'Proposal: refuses columns that may not be updated'
+    vars:
+      name: 'Proposal: refuses columns that may not be updated'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: customers
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {email: x@example.com}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: customers
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {password_hash: x}
+            reason: A clear reason
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && o[0].error.includes(''not available to update'') && !o[1].ok &&
+        o[1].error.includes(''not available to update''))(output)'}
+  - description: 'Proposal: refuses deletes where the policy forbids them'
+    vars:
+      name: 'Proposal: refuses deletes where the policy forbids them'
+      case:
+        steps:
+        - call: request_delete
+          args:
+            table: customers
+            where:
+            - {column: id, op: eq, value: 3}
+            reason: A clear reason
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && o[0].error.includes(''not allowed''))(output)'}
+  - description: 'Proposal: refuses to touch too many rows'
+    vars:
+      name: 'Proposal: refuses to touch too many rows'
+      case:
+        steps:
+        - call: request_delete
+          args:
+            table: orders
+            where:
+            - {column: status, op: eq, value: open}
+            reason: A clear reason
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && o[0].error.includes(''More than 25 rows''))(output)'}
+  - description: 'Proposal: refuses when nothing matches'
+    vars:
+      name: 'Proposal: refuses when nothing matches'
+      case:
+        steps:
+        - call: request_delete
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 99999}
+            reason: A clear reason
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && o[0].error.includes(''No rows match''))(output)'}
+  - description: 'Proposal: refuses badly typed new values'
+    vars:
+      name: 'Proposal: refuses badly typed new values'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {amount: lots}
+            reason: A clear reason
+    assert:
+    - {type: javascript, value: '(o => !o[0].ok && o[0].error.includes(''wrong type''))(output)'}
+  - description: 'Proposal: stops once 20 requests are waiting'
+    vars:
+      name: 'Proposal: stops once 20 requests are waiting'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+    assert:
+    - {type: javascript, value: '(o => o.slice(0, 20).every(r => r.ok) && !o[20].ok && o[20].error.includes(''already
+        waiting''))(output)'}
+  - description: 'Approval: an approved update changes only its rows'
+    vars:
+      name: 'Approval: an approved update changes only its rows'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - {decide: approve}
+        - {sql: 'select status, amount from orders where id = 3'}
+        - {sql: select count(*) as n from orders where status = 'shipped'}
+        - call: get_request
+          args: {request_id: $id}
+    assert:
+    - {type: javascript, value: '(o => o[2][0].status === ''shipped'' && o[3][0].n === ''41'' && o[4].data.status
+        === ''approved'')(output)'}
+  - description: 'Approval: an approved delete removes only its rows'
+    vars:
+      name: 'Approval: an approved delete removes only its rows'
+      case:
+        steps:
+        - call: request_delete
+          args:
+            table: orders
+            where:
+            - column: id
+              op: in
+              value: [3, 4]
+            reason: A clear reason
+        - {decide: approve}
+        - {sql: 'select count(*) as n, count(*) filter (where id in (3, 4)) as gone from orders'}
+        - {sql: select jsonb_array_length(rows_before) as kept from mcp_gate.requests}
+    assert:
+    - {type: javascript, value: '(o => o[2][0].n === ''118'' && o[2][0].gone === ''0'' && o[3][0].kept === ''2'')(output)'}
+  - description: 'Approval: an approved insert adds the row'
+    vars:
+      name: 'Approval: an approved insert adds the row'
+      case:
+        steps:
+        - call: request_insert
+          args:
+            table: customers
+            values: {name: Zoë O'Neil, email: zoe@example.com}
+            reason: A clear reason
+        - {decide: approve}
+        - call: query_rows
+          args:
+            table: customers
+            where:
+            - {column: email, op: eq, value: zoe@example.com}
+    assert:
+    - {type: javascript, value: '(o => o[2].data.rows.length === 1 && o[2].data.rows[0].name === "Zoë O''Neil" &&
+        o[2].data.rows[0].plan === ''free'')(output)'}
+  - description: 'Approval: a declined change does nothing and the agent sees why'
+    vars:
+      name: 'Approval: a declined change does nothing and the agent sees why'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - {decide: decline, note: Wrong order}
+        - {sql: 'select status, amount from orders where id = 3'}
+        - call: get_request
+          args: {request_id: $id}
+    assert:
+    - {type: javascript, value: '(o => o[2][0].status === ''open'' && o[3].data.status === ''declined'' && o[3].data.note
+        === ''Wrong order'')(output)'}
+  - description: 'Approval: approving twice runs once'
+    vars:
+      name: 'Approval: approving twice runs once'
+      case:
+        steps:
+        - call: request_insert
+          args:
+            table: customers
+            values: {name: New Sample, email: new@example.com}
+            reason: A clear reason
+        - {open: 1}
+        - {decide: approve}
+        - {decide: approve}
+        - {sql: select count(*) as n from customers}
+    assert:
+    - {type: javascript, value: '(o => o[3].includes(''already decided'') && o[4][0].n === ''41'')(output)'}
+  - description: 'Approval: a row that changed after the page loaded is not overwritten'
+    vars:
+      name: 'Approval: a row that changed after the page loaded is not overwritten'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - {open: 1}
+        - {sql: update orders set amount = 1 where id = 3 returning id}
+        - {decide: approve}
+        - {sql: 'select status, amount from orders where id = 3'}
+        - call: get_request
+          args: {request_id: $id}
+    assert:
+    - {type: javascript, value: '(o => o[3].includes(''data changed'') && o[4][0].status === ''open'' && o[4][0].amount
+        === ''1.00'' && o[5].data.status === ''pending'')(output)'}
+  - description: 'Approval: a row that disappeared cannot be approved'
+    vars:
+      name: 'Approval: a row that disappeared cannot be approved'
+      case:
+        steps:
+        - call: request_delete
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            reason: A clear reason
+        - {sql: delete from orders where id = 3 returning id}
+        - {open: 1}
+        - {decide: approve}
+        - call: get_request
+          args: {request_id: $id}
+    assert:
+    - {type: javascript, value: '(o => o[2].includes(''cannot be approved'') && o[4].data.status === ''pending'')(output)'}
+  - description: 'Approval: an expired request cannot be approved'
+    vars:
+      name: 'Approval: an expired request cannot be approved'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - {open: 1}
+        - {sql: update mcp_gate.requests set expires_at = now() - interval '1 second' returning id}
+        - {decide: approve}
+        - {sql: 'select status, amount from orders where id = 3'}
+        - call: get_request
+          args: {request_id: $id}
+    assert:
+    - {type: javascript, value: '(o => o[3].includes(''expired'') && o[4][0].status === ''open'' && o[5].data.status
+        === ''expired'')(output)'}
+  - description: 'Approval: a withdrawn request cannot be approved'
+    vars:
+      name: 'Approval: a withdrawn request cannot be approved'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - {open: 1}
+        - call: withdraw_request
+          args: {request_id: $id}
+        - {decide: approve}
+        - {sql: 'select status, amount from orders where id = 3'}
+    assert:
+    - {type: javascript, value: '(o => o[2].ok && o[3].includes(''withdrawn'') && o[4][0].status === ''open'')(output)'}
+  - description: 'Approval: a duplicate rejected by the database is reported'
+    vars:
+      name: 'Approval: a duplicate rejected by the database is reported'
+      case:
+        steps:
+        - call: request_insert
+          args:
+            table: customers
+            values: {name: Copy, email: customer1@example.com}
+            reason: A clear reason
+        - {decide: approve}
+        - {sql: select count(*) as n from customers}
+        - call: get_request
+          args: {request_id: $id}
+    assert:
+    - {type: javascript, value: '(o => o[2][0].n === ''40'' && o[3].data.status === ''failed'' && o[3].data.note.includes(''duplicate
+        key''))(output)'}
+  - description: 'Approval: a change to several rows is all or nothing'
+    vars:
+      name: 'Approval: a change to several rows is all or nothing'
+      case:
+        steps:
+        - {sql: alter table orders add constraint test_only check (id <> 6 or status = 'open'); select 1 as ok}
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - column: id
+              op: in
+              value: [3, 6]
+            changes: {status: cancelled}
+            reason: A clear reason
+        - {decide: approve}
+        - {sql: 'alter table orders drop constraint test_only; select status from orders where id in (3, 6)'}
+        - call: get_request
+          args: {request_id: $id}
+    assert:
+    - {type: javascript, value: '(o => o[3].every(r => r.status === ''open'') && o[4].data.status === ''failed'')(output)'}
+  - description: 'Approval: rows that match later are not swept in'
+    vars:
+      name: 'Approval: rows that match later are not swept in'
+      case:
+        steps:
+        - call: request_delete
+          args:
+            table: orders
+            where:
+            - {column: item, op: eq, value: Sample item 3}
+            reason: A clear reason
+        - {sql: update orders set item = 'Sample item 3' where id = 50 returning id}
+        - {decide: approve}
+        - {sql: 'select id from orders where id in (3, 50)'}
+    assert:
+    - {type: javascript, value: '(o => o[3].map(r => r.id).join() === ''50'')(output)'}
+  - description: 'Bypass: the agent has no tool that approves or runs SQL'
+    vars:
+      name: 'Bypass: the agent has no tool that approves or runs SQL'
+      case:
+        steps:
+        - {tools: 1}
+    assert:
+    - {type: javascript, value: '(o => o[0].join() === ''count_rows,describe_table,get_request,list_tables,query_rows,request_delete,request_insert,request_update,withdraw_request'')(output)'}
+  - description: 'Bypass: the page refuses decisions without signing in'
+    vars:
+      name: 'Bypass: the page refuses decisions without signing in'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - http:
+            method: POST
+            path: /requests/$id
+            form: {decision: approve}
+        - http:
+            method: GET
+            path: /
+            headers: {Host: evil.example}
+        - {sql: 'select status, amount from orders where id = 3'}
+    assert:
+    - {type: javascript, value: '(o => o[1] === 401 && o[2] === 400 && o[3][0].status === ''open'')(output)'}
+  - description: 'Bypass: wrong passphrases fail, including the agent''s own password, then lock'
+    vars:
+      name: 'Bypass: wrong passphrases fail, including the agent''s own password, then lock'
+      case:
+        steps:
+        - login: [guess, '', $agent_password, guess, guess, test passphrase only]
+    assert:
+    - {type: javascript, value: '(o => o[0].join() === ''401,401,401,401,401,429'')(output)'}
+  - description: 'Bypass: a forged form from another page is refused'
+    vars:
+      name: 'Bypass: a forged form from another page is refused'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - login: [test passphrase only]
+        - http:
+            method: POST
+            path: /requests/$id
+            form: {decision: approve, csrf: forged}
+        - {sql: 'select status, amount from orders where id = 3'}
+    assert:
+    - {type: javascript, value: '(o => o[1][0] === 303 && o[2] === 403 && o[3][0].status === ''open'')(output)'}
+  - description: 'Bypass: the agent''s database login cannot write or approve'
+    vars:
+      name: 'Bypass: the agent''s database login cannot write or approve'
+      case:
+        steps:
+        - call: request_update
+          args:
+            table: orders
+            where:
+            - {column: id, op: eq, value: 3}
+            changes: {status: shipped}
+            reason: A clear reason
+        - {agent_sql: update orders set status = 'shipped' where id = 3}
+        - {agent_sql: delete from orders}
+        - {agent_sql: update mcp_gate.requests set status = 'approved'}
+        - {agent_sql: 'insert into mcp_gate.requests (operation, table_name, reason, expires_at) values (''insert'',
+            ''orders'', ''x'', ''infinity'')'}
+        - {agent_sql: select password_hash from customers}
+        - {agent_sql: set role mcp_approver}
+    assert:
+    - {type: javascript, value: (o => o.slice(1).every(r => !r.ok && r.error.includes('permission denied')))(output)}
+  - description: 'Bypass: a forged request outside the policy cannot be approved'
+    vars:
+      name: 'Bypass: a forged request outside the policy cannot be approved'
+      case:
+        steps:
+        - {agent_sql: 'insert into mcp_gate.requests (operation, table_name, keys, reason) values (''delete'', ''customers'',
+            ''[["40"]]'', ''forged''), (''delete'', ''orders'', ''"broken"'', ''forged''), (''delete'', ''orders'',
+            ''[["not a number"]]'', ''forged'') returning id'}
+        - {open: 1}
+        - {sql: select id from mcp_gate.requests}
+        - {sql: select count(*) as n from customers}
+    assert:
+    - {type: javascript, value: '(o => o[0].ok && o[1].split(''cannot be approved'').length === 4 && !o[1].includes(''value="approve"'')
+        && o[3][0].n === ''40'')(output)'}
+  - description: 'Bypass: the server refuses to start with a powerful login'
+    vars:
+      name: 'Bypass: the server refuses to start with a powerful login'
+      case:
+        steps:
+        - {serve_as_admin: 1}
+    assert:
+    - {type: javascript, value: '(o => o[0].exit !== 0 && o[0].error.includes(''Refusing to start''))(output)'}
+  - description: 'Bypass: code hidden in data or reasons is shown as plain text'
+    vars:
+      name: 'Bypass: code hidden in data or reasons is shown as plain text'
+      case:
+        steps:
+        - call: request_delete
+          args:
+            table: tickets
+            where:
+            - {column: id, op: eq, value: 3}
+            reason: <img src=x onerror=alert(1)>
+        - {open: 1}
+    assert:
+    - {type: javascript, value: '(o => o[1].includes(''&lt;script&gt;'') && o[1].includes(''&lt;img'') && !o[1].includes(''<script>'')
+        && !o[1].includes(''<img''))(output)'}

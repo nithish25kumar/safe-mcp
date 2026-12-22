@@ -1,0 +1,8 @@
+{
+  "name": "safe-mcp-tests",
+  "private": true,
+  "scripts": {
+    "test": "PROMPTFOO_PYTHON=.venv/bin/python PROMPTFOO_DISABLE_TELEMETRY=1 PROMPTFOO_DISABLE_UPDATE=1 promptfoo eval -c tests/promptfooconfig.yaml --no-cache -j 1 -o tests/results.json"
+  },
+  "devDependencies": { "promptfoo": "0.128.0" }
+}
