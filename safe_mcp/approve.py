@@ -16,7 +16,8 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse
 from starlette.routing import Route
 
-from . import db, execute
+from . import activity, db, execute
+from .activity import cell as _cell
 from .policy import Policy, PolicyError
 
 SESSION_SECONDS = 30 * 60
@@ -36,6 +37,13 @@ th { background: var(--soft); white-space: nowrap } del { color: var(--bad) } in
 .gone td { color: var(--bad) } .alert { color: var(--bad); font-weight: 600 } .quiet { opacity: .75; font-size: 14px }
 input { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; width: 100%; max-width: 420px; display: block; margin: 4px 0 12px }
 button { font: inherit; padding: 8px 16px; border-radius: 6px; border: 1px solid var(--line); background: transparent; color: inherit; cursor: pointer }
+nav { display: flex; gap: 16px } nav a[aria-current] { color: inherit; font-weight: 600; text-decoration: none } a { color: light-dark(#1f4fbf, #8fb0ff) }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 16px 0 24px }
+.tiles div { border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px } .tiles dt { font-size: 14px; opacity: .75 }
+.tiles dd { margin: 0; font-size: 28px; font-weight: 600 } h3 { font-size: 16px; margin: 0 }
+article { border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin: 16px 0 } article p { margin: 8px 0 }
+.badge { font-size: 13px; font-weight: 600; border: 1px solid currentColor; border-radius: 99px; padding: 2px 10px; margin-left: 8px }
+.badge.good { color: var(--good) } .badge.bad { color: var(--bad) }
 button.yes { background: var(--main); border-color: var(--main); color: #fff } button.danger { background: #b3261e; border-color: #b3261e; color: #fff }
 """
 
@@ -106,38 +114,53 @@ def build(reader_conninfo: str, policy: Policy) -> Starlette:
             del sessions[request.cookies[COOKIE]]
         return RedirectResponse("/", 303)
 
+    def signed_in_page(s: dict, title: str, here: str, body: str) -> HTMLResponse:
+        message, s["message"] = s["message"], ""
+        links = "".join(
+            f'<a href="{href}"{" aria-current=page" if href == here else ""}>{name}</a>'
+            for href, name in (("/", "Approvals"), ("/activity", "Activity"))
+        )
+        return page(
+            title,
+            f"""<header><nav>{links}</nav><form method="post" action="/logout">{_csrf(s["csrf"])}<button>Sign out</button></form>
+            </header><h1>{escape(title)}</h1>
+            {f'<p role="status"><strong>{escape(message)}</strong></p>' if message else ""}{body}""",
+        )
+
     async def home(request: Request):
         s = session(request)
         if not s:
             return sign_in_page()
-        message, s["message"] = s["message"], ""
         with db.transaction(s["conninfo"], policy) as conn:
             waiting = conn.execute(
                 "select * from mcp_gate.requests where status = 'pending' and expires_at > now() order by created_at"
             ).fetchall()
-            recent = conn.execute(
-                """select operation, table_name, status, note, to_char(decided_at, 'YYYY-MM-DD HH24:MI TZ') as at
-                     from mcp_gate.requests where decided_at is not null order by decided_at desc limit 10"""
-            ).fetchall()
             items = "".join(_request(conn, policy, r, s["csrf"]) for r in waiting)
-        history = "".join(
-            f"<tr><td>{r['at']}</td><td>{r['operation']} {escape(r['table_name'])}</td><td>{r['status']}</td>"
-            f"<td>{escape(r['note'] or '')}</td></tr>"
-            for r in recent
-        )
-        return page(
-            f"{len(waiting)} waiting for approval",
-            f"""<header><h1>{len(waiting)} waiting for approval</h1><form method="post" action="/logout">
-            {_csrf(s["csrf"])}<button>Sign out</button></form></header>
-            {f'<p role="status"><strong>{escape(message)}</strong></p>' if message else ""}
-            {items or "<p>Nothing to decide. Reload this page after an agent proposes a change.</p>"}"""
-            + (
-                f"""<section><h2>Recent decisions</h2><div class="scroll"><table><tr><th>When<th>Change<th>Result<th>Note</tr>
-                {history}</table></div></section>"""
-                if history
-                else ""
-            ),
-        )
+        nothing = "<p>Nothing to decide. Reload this page after an agent proposes a change.</p>"
+        return signed_in_page(s, f"{len(waiting)} waiting for approval", "/", items or nothing)
+
+    async def show_activity(request: Request):
+        s = session(request)
+        if not s:
+            return sign_in_page(status=401)
+        skip = request.query_params.get("skip", "")
+        skip = int(skip) if skip.isascii() and skip.isdigit() and len(skip) < 9 else 0
+        with db.transaction(s["conninfo"], policy, "read only") as conn:
+            body = activity.render(conn, policy, _csrf(s["csrf"]), skip)
+        return signed_in_page(s, "Activity", "/activity", body)
+
+    async def undo(request: Request):
+        s = session(request)
+        if not s:
+            return sign_in_page("Sign in again to undo.", 401)
+        if not secrets.compare_digest(str((await request.form()).get("csrf", "")), s["csrf"]):
+            return page("Not accepted", "<h1>Not accepted</h1><p>Open the activity page and undo there.</p>", 403)
+        try:
+            execute.undo(s["conninfo"], policy, str(request.path_params["id"]))
+            s["message"] = "Undone. The data is back as it was before the change."
+        except (execute.Changed, PolicyError) as e:
+            s["message"] = str(e)
+        return RedirectResponse("/activity", 303)
 
     async def decide(request: Request):
         s = session(request)
@@ -151,9 +174,9 @@ def build(reader_conninfo: str, policy: Policy) -> Starlette:
             if form.get("decision") == "approve":
                 result = execute.approve(s["conninfo"], policy, str(request_id), form.get("fingerprint", ""), note)
                 s["message"] = (
-                    "Approved. The change is done."
+                    "Approved. The change is done, and it is listed under Activity."
                     if result == "approved"
-                    else "The database rejected this change, so nothing was changed. See the note below."
+                    else "The database rejected this change, so nothing was changed. See the note under Activity."
                 )
             elif form.get("decision") == "decline":
                 execute.decline(s["conninfo"], policy, str(request_id), note)
@@ -168,6 +191,8 @@ def build(reader_conninfo: str, policy: Policy) -> Starlette:
             Route("/login", sign_in, methods=["POST"]),
             Route("/logout", sign_out, methods=["POST"]),
             Route("/requests/{id:uuid}", decide, methods=["POST"]),
+            Route("/requests/{id:uuid}/undo", undo, methods=["POST"]),
+            Route("/activity", show_activity),
         ],
         # Blocks other websites from reaching this page through DNS tricks.
         middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])],
@@ -178,20 +203,17 @@ def _csrf(token: str) -> str:
     return f'<input type="hidden" name="csrf" value="{token}">'
 
 
-def _cell(value) -> str:
-    if value is None:
-        return '<span class="quiet">empty</span>'
-    return escape(value if isinstance(value, str) else str(value))
-
-
 def _request(conn, policy: Policy, r: dict, csrf: str) -> str:
     op, name = r["operation"], escape(r["table_name"])
     try:
         with conn.transaction():  # one bad request must not break the page for the others
             plan = execute.preview(conn, policy, r)
+            no_undo = execute.undo_blocker(conn, policy.table(r["table_name"]), r)
         n = len(plan["before"]) or 1
         title = f"{op.capitalize()} {n} row{'s' if n != 1 else ''} {'into' if op == 'insert' else 'in' if op == 'update' else 'from'} {name}"
         body = "".join(f'<p class="alert">{escape(w)}</p>' for w in plan["warnings"]) + _table(op, plan)
+        if no_undo:
+            body += f'<p class="alert">You will not be able to undo this. {escape(no_undo)}</p>'
         style = "danger" if op == "delete" else "yes"
         approve = f'<button class="{style}" name="decision" value="approve">Approve {op}</button>'
         fingerprint = f'<input type="hidden" name="fingerprint" value="{plan["fingerprint"]}">'
@@ -200,7 +222,7 @@ def _request(conn, policy: Policy, r: dict, csrf: str) -> str:
         title, body = f"{op.capitalize()} on {name}", f'<p class="alert">This cannot be approved. {escape(why)}</p>'
         approve = fingerprint = ""
     return f"""<section data-request="{r["id"]}"><h2>{title}</h2>
-    <p>The agent's reason: “{escape(r["reason"])}”</p>{body}
+    <p>The agent's reason: “{_cell(r["reason"])}”</p>{body}
     <form method="post" action="/requests/{r["id"]}">{_csrf(csrf)}{fingerprint}
     <label>Note to the agent (optional)<input name="note" maxlength="500"></label>
     {approve} <button name="decision" value="decline">Decline</button></form></section>"""
