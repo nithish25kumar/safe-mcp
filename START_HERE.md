@@ -75,7 +75,7 @@ If the file already lists other servers, add only the `"safe-mcp"` part inside i
 - "How many orders are there for each status?"
 - "Show me some 1-star reviews and translate them to English."
 - "Find one shipped order and mark it as delivered." This one waits on the approval page. Reload the page, check
-  the row, and approve or decline it.
+  the row, and approve or decline it. Then click **Activity** to see it, and **Undo** to put the old value back.
 
 ## About the data
 
