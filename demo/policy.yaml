@@ -1,0 +1,27 @@
+# What the agent may see and propose. Anything not listed here is invisible to it.
+tables:
+  customers:
+    description: Customer accounts (sample data)
+    key: [id]
+    read: [id, name, email, plan, city, created_at]   # password_hash is left out on purpose
+    insert: [name, email, plan, city]
+    update: [name, plan, city]
+  orders:
+    description: Orders (sample data)
+    key: [id]
+    read: [id, customer_id, item, amount, status]     # card_number is left out on purpose
+    update: [status, amount]
+    delete: true
+  tickets:
+    description: Support tickets (sample data)
+    key: [id]
+    read: [id, customer_id, subject, body, status]
+    update: [status]
+    delete: true
+
+limits:
+  max_rows: 100              # most rows one read returns
+  max_change_rows: 25        # most rows one request may touch
+  max_pending: 20            # most requests waiting at once
+  request_ttl_minutes: 60    # unanswered requests expire
+  statement_timeout_ms: 5000
