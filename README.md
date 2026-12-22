@@ -1,0 +1,92 @@
+# safe-mcp
+
+An MCP server that lets Claude, Cursor or another agent read the Postgres or Supabase tables you choose.
+The agent can only *propose* inserts, updates and deletes. A person approves each one on a separate page.
+
+    Agent ──MCP──> safe-mcp serve ──read-only login──> your tables
+                          └── proposed change ──> approval queue
+    You ──browser──> safe-mcp approve ──your passphrase──> runs the change
+
+## What keeps it safe
+
+- **The agent's database login cannot write to your tables.** Postgres enforces this, not a prompt.
+- **There is no approve tool.** The approver passphrase is never saved to disk, so an agent that can run
+  commands on your computer has nothing to find.
+- **The agent sees only what `policy.yaml` lists.** Hidden columns cannot be read, filtered or sorted by.
+- **You approve exactly what you see.** If a row changes after the page loads, nothing runs and you decide again.
+- **Everything is logged** in `mcp_gate.requests` (with the rows before and after) and `mcp_gate.tool_calls`.
+
+**New here? Follow [START_HERE.md](START_HERE.md)**: it sets everything up on Supabase with real shop data.
+
+## Try it with sample data
+
+You need [uv](https://docs.astral.sh/uv/) and an empty Postgres database: a new Supabase project, or Docker:
+
+    docker run -d --name safe-mcp-db -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:5432:5432 postgres:17
+    docker exec -i safe-mcp-db psql -U postgres < demo/sample.sql
+
+On Supabase, paste `demo/sample.sql` into the SQL editor instead. **It drops any tables named customers, orders
+and tickets, so never run it on a database you use.** Then:
+
+    uv run safe-mcp init --policy demo/policy.yaml
+    uv run safe-mcp approve --policy demo/policy.yaml
+
+`init` asks for the admin connection string and lets you choose the approver passphrase. It saves neither.
+For Docker the string is `postgresql://postgres:local-only@127.0.0.1:5432/postgres`.
+On Supabase, click **Connect** and copy the **Session pooler** string.
+
+## Connect your agent
+
+Use full paths. Claude Code:
+
+    claude mcp add --transport stdio safe-mcp -- uv run --directory /FULL/PATH/safe-mcp safe-mcp serve --policy /FULL/PATH/safe-mcp/demo/policy.yaml
+
+Cursor (`~/.cursor/mcp.json`) and Claude Desktop (Settings > Developer > Edit Config):
+
+    {
+      "mcpServers": {
+        "safe-mcp": {
+          "command": "uv",
+          "args": ["run", "--directory", "/FULL/PATH/safe-mcp", "safe-mcp", "serve",
+                   "--policy", "/FULL/PATH/safe-mcp/demo/policy.yaml"]
+        }
+      }
+    }
+
+Then ask: "Mark order 3 as shipped." The agent proposes it, and it waits at http://127.0.0.1:8765.
+`uv run safe-mcp client-config --policy demo/policy.yaml` prints this block with your paths filled in.
+
+## Use your real data
+
+1. `uv run safe-mcp draft-policy` writes a read-only `policy.yaml` from your tables in the `public` schema.
+   It skips columns whose names look sensitive.
+2. **Check every column in it.** Whatever is listed goes to the AI model you use. Add `insert`, `update` or
+   `delete` only where you want them; `demo/policy.yaml` shows how.
+3. `uv run safe-mcp init`, then point your agent at the new `policy.yaml`. Run `init` again after each edit.
+
+`init` adds two logins (`mcp_reader`, `mcp_approver`), a schema (`mcp_gate`), and, on tables with row level
+security, two policies for those logins. With row level security the agent sees **all rows** of a listed table.
+Try it on a copy or a staging project first.
+
+## Tests
+
+`npm install`, then with an admin login to a **throwaway** database (it is wiped before every case):
+
+    SAFE_MCP_TEST_URL=postgresql://... npm test
+
+This plays the 50 cases in `tests/promptfooconfig.yaml` with promptfoo, through the real server, a real
+database and the real approval page. No AI model is involved, so it needs no API key. It measures what the
+server allows, not how well a model uses it. See `tests/RESULTS.md`.
+
+## Data credit
+
+The real-data setup uses the [Brazilian E-Commerce Public Dataset by Olist](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce),
+licensed [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): learning and portfolio use with credit,
+not commercial use. The data is not in this repository; `olist/load.py` downloads it from Kaggle.
+
+## Limits
+
+- Postgres and Supabase only. Notion is not connected.
+- One approver passphrase, and the page is reachable only from the computer it runs on.
+- It cannot stop a person approving a bad change, or a model repeating data it was allowed to read.
+- An agent with access to your admin connection string can bypass all of this. Keep it out of files and shell history.
