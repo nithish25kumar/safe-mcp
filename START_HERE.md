@@ -20,14 +20,17 @@ after a week without use; you can resume it from the dashboard.
 
 ## 2. Get the project running
 
-Unzip `safe-mcp.zip` in your Downloads folder. Then paste these into Terminal, one at a time:
+Paste this into Terminal. It installs uv, which runs the project:
 
     curl -LsSf https://astral.sh/uv/install.sh | sh
 
-Close Terminal and open it again, then:
+Close Terminal and open it again, then paste these one at a time:
 
-    mv ~/Downloads/safe-mcp ~/safe-mcp
+    git clone https://github.com/nithish25kumar/safe-mcp.git ~/safe-mcp
     cd ~/safe-mcp
+
+If your Mac offers to install the command line developer tools, click **Install**, wait for it to finish, and run
+the `git clone` line again.
 
 ## 3. Load the data
 

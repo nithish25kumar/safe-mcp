@@ -20,6 +20,11 @@ The agent can only *propose* inserts, updates and deletes. A person approves eac
 
 ## Try it with sample data
 
+Get the project first:
+
+    git clone https://github.com/nithish25kumar/safe-mcp.git
+    cd safe-mcp
+
 You need [uv](https://docs.astral.sh/uv/) and an empty Postgres database: a new Supabase project, or Docker:
 
     docker run -d --name safe-mcp-db -e POSTGRES_PASSWORD=local-only -p 127.0.0.1:5432:5432 postgres:17
