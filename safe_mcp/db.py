@@ -95,6 +95,23 @@ def column_types(conn, table: Table) -> dict[str, str]:
     return types
 
 
+def stored_columns(conn, table: Table) -> list[str]:
+    """Every column that holds its own data, hidden ones too. Generated columns are left out."""
+    rows = conn.execute(
+        """select a.attname::text as name
+             from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
+            where n.nspname = %s and c.relname = %s and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
+            order by a.attnum""",
+        (table.schema, table.relation),
+    ).fetchall()
+    return [r["name"] for r in rows]
+
+
+def hides_columns(conn, table: Table) -> bool:
+    """True when a deleted row could not be put back whole, because hidden values are never saved."""
+    return bool(set(stored_columns(conn, table)) - set(table.read))
+
+
 def _as_text(value):
     if value is None or isinstance(value, str):
         return value

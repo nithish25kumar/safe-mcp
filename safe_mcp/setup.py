@@ -33,6 +33,7 @@ create table if not exists mcp_gate.requests (
   rows_before jsonb,
   rows_after jsonb
 );
+alter table mcp_gate.requests add column if not exists undone_at timestamptz;
 create table if not exists mcp_gate.tool_calls (
   id bigint generated always as identity primary key,
   at timestamptz not null default now(),
@@ -53,7 +54,8 @@ grant usage on schema mcp_gate to mcp_reader, mcp_approver;
 grant select, insert (operation, table_name, keys, changes, reason) on mcp_gate.requests to mcp_reader;
 grant insert (tool, arguments, outcome) on mcp_gate.tool_calls to mcp_reader;
 grant execute on function mcp_gate.withdraw(uuid) to mcp_reader;
-grant select, update (status, decided_at, note, rows_before, rows_after) on mcp_gate.requests to mcp_approver;
+grant select, update (status, decided_at, note, rows_before, rows_after, undone_at) on mcp_gate.requests to mcp_approver;
+grant select on mcp_gate.tool_calls to mcp_approver;
 """
 
 
@@ -125,8 +127,10 @@ def _grant(conn, t):
                 conn.execute(sql.SQL("grant usage on sequence {} to mcp_approver").format(sql.SQL(seq)))
     if t.update:
         conn.execute(sql.SQL("grant update ({}) on {} to mcp_approver").format(columns(t.update), rel))
-    if t.delete:
+    if t.delete or (t.insert and t.key):  # undoing an insert deletes the added row
         conn.execute(sql.SQL("grant delete on {} to mcp_approver").format(rel))
+    if t.delete and not db.hides_columns(conn, t):  # undoing a delete puts the whole row back
+        conn.execute(sql.SQL("grant insert ({}) on {} to mcp_approver").format(columns(t.read), rel))
     rls = conn.execute(
         "select relrowsecurity as on from pg_class where oid = to_regclass(format('%%I.%%I', %s::text, %s::text))",
         (t.schema, t.relation),

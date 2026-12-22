@@ -248,12 +248,14 @@ def build(conninfo: str, policy: Policy) -> MCPServer:
 
     @tool(READ)
     def get_request(request_id: str) -> dict[str, Any]:
-        """Check whether a proposed change was approved, declined, failed, withdrawn or expired."""
+        """Check whether a proposed change was approved, declined, failed, withdrawn, undone or expired."""
         with db.transaction(conninfo, policy, "read only") as conn:
             row = conn.execute(
                 """select id::text as request_id, operation, table_name as table, reason, note,
-                          case when status = 'pending' and expires_at <= now() then 'expired' else status end as status
-                     from mcp_gate.requests where id = %s::text::uuid""",
+                          case when status = 'pending' and expires_at <= now() then 'expired'
+                               when to_jsonb(r) ->> 'undone_at' is not null then 'undone'  -- absent before a new init
+                               else status end as status
+                     from mcp_gate.requests r where id = %s::text::uuid""",
                 (request_id,),
             ).fetchone()
         if not row:
